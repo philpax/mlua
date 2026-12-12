@@ -1,5 +1,6 @@
 //! Contains definitions from `lualib.h`.
 
+use std::marker::{PhantomData, PhantomPinned};
 use std::os::raw::{c_char, c_float, c_int, c_void};
 use std::ptr;
 
@@ -38,10 +39,8 @@ unsafe extern "C-unwind" {
 
     #[link_name = "luaL_checkinteger"]
     pub fn luaL_checkinteger_(L: *mut lua_State, narg: c_int) -> c_int;
-    pub fn luaL_checkinteger64(L: *mut lua_State, narg: c_int) -> i64;
     #[link_name = "luaL_optinteger"]
     pub fn luaL_optinteger_(L: *mut lua_State, narg: c_int, def: c_int) -> c_int;
-    pub fn luaL_optinteger64(L: *mut lua_State, narg: c_int, def: i64) -> i64;
     pub fn luaL_checkunsigned(L: *mut lua_State, narg: c_int) -> lua_Unsigned;
     pub fn luaL_optunsigned(L: *mut lua_State, narg: c_int, def: lua_Unsigned) -> lua_Unsigned;
 
@@ -206,6 +205,7 @@ pub struct luaL_Strbuf {
     L: *mut lua_State,
     storage: *mut c_void, // TString
     buffer: [c_char; LUA_BUFFERSIZE],
+    _marker: PhantomData<PhantomPinned>,
 }
 
 // For compatibility

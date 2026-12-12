@@ -65,20 +65,19 @@ pub const LUA_TBOOLEAN: c_int = 1;
 
 pub const LUA_TLIGHTUSERDATA: c_int = 2;
 pub const LUA_TNUMBER: c_int = 3;
-pub const LUA_TINTEGER: c_int = 4;
-pub const LUA_TVECTOR: c_int = 5;
+pub const LUA_TVECTOR: c_int = 4;
 // lunette fork: the LÖVR Luau fork (`philpax/luau`, from `bjornbytes/luau`) inserts
 // `LUA_TQUATERNION` as a value type after `LUA_TVECTOR`, shifting every
 // following tag up by one. These constants must match the fork's runtime or
 // mlua misreads `lua_type()` results (a function reads as a userdata).
-pub const LUA_TQUATERNION: c_int = 6;
+pub const LUA_TQUATERNION: c_int = 5;
 
-pub const LUA_TSTRING: c_int = 7;
-pub const LUA_TTABLE: c_int = 8;
-pub const LUA_TFUNCTION: c_int = 9;
-pub const LUA_TUSERDATA: c_int = 10;
-pub const LUA_TTHREAD: c_int = 11;
-pub const LUA_TBUFFER: c_int = 12;
+pub const LUA_TSTRING: c_int = 6;
+pub const LUA_TTABLE: c_int = 7;
+pub const LUA_TFUNCTION: c_int = 8;
+pub const LUA_TUSERDATA: c_int = 9;
+pub const LUA_TTHREAD: c_int = 10;
+pub const LUA_TBUFFER: c_int = 11;
 
 /// Guaranteed number of Lua stack slots available to a C function.
 pub const LUA_MINSTACK: c_int = 20;
@@ -159,7 +158,6 @@ unsafe extern "C-unwind" {
     pub fn lua_tounsignedx(L: *mut lua_State, idx: c_int, isnum: *mut c_int) -> lua_Unsigned;
     pub fn lua_tovector(L: *mut lua_State, idx: c_int) -> *const c_float;
     pub fn lua_toboolean(L: *mut lua_State, idx: c_int) -> c_int;
-    pub fn lua_tointeger64(L: *mut lua_State, idx: c_int, isinteger: *mut c_int) -> i64;
     pub fn lua_tolstring(L: *mut lua_State, idx: c_int, len: *mut usize) -> *const c_char;
     pub fn lua_tostringatom(L: *mut lua_State, idx: c_int, atom: *mut c_int) -> *const c_char;
     pub fn lua_tolstringatom(
@@ -189,7 +187,6 @@ unsafe extern "C-unwind" {
     pub fn lua_pushnumber(L: *mut lua_State, n: lua_Number);
     #[link_name = "lua_pushinteger"]
     pub fn lua_pushinteger_(L: *mut lua_State, n: c_int);
-    pub fn lua_pushinteger64(L: *mut lua_State, n: i64);
     pub fn lua_pushunsigned(L: *mut lua_State, n: lua_Unsigned);
     #[cfg(not(feature = "luau-vector4"))]
     pub fn lua_pushvector(L: *mut lua_State, x: c_float, y: c_float, z: c_float);
@@ -261,6 +258,15 @@ unsafe extern "C-unwind" {
         size: usize,
         env: c_int,
     ) -> c_int;
+    pub fn luau_loadlazy(
+        L: *mut lua_State,
+        chunkname: *const c_char,
+        data: *const c_char,
+        size: usize,
+        env: c_int,
+        owner: *mut c_void,
+        release: Option<unsafe extern "C" fn(owner: *mut c_void)>,
+    ) -> c_int;
     pub fn lua_call(L: *mut lua_State, nargs: c_int, nresults: c_int);
     pub fn lua_pcall(L: *mut lua_State, nargs: c_int, nresults: c_int, errfunc: c_int) -> c_int;
     pub fn lua_cpcall(L: *mut lua_State, f: lua_CFunction, ud: *mut c_void) -> c_int;
@@ -280,6 +286,10 @@ unsafe extern "C-unwind" {
     pub fn lua_getthreaddata(L: *mut lua_State) -> *mut c_void;
     pub fn lua_setthreaddata(L: *mut lua_State, data: *mut c_void);
     pub fn lua_costatus(L: *mut lua_State, co: *mut lua_State) -> c_int;
+
+    pub fn lua_hasfinalizers(L: *mut lua_State) -> c_int;
+    pub fn lua_pushfinalizerfunction(L: *mut lua_State, co: *mut lua_State, toclose: c_int);
+    pub fn lua_addfinalizer(L: *mut lua_State, co: *mut lua_State, idx: c_int);
 }
 
 #[inline(always)]
@@ -355,7 +365,8 @@ unsafe extern "C-unwind" {
 
 pub type lua_UserdataMark = unsafe extern "C-unwind" fn(L: *mut lua_State, ud: *mut c_void);
 pub type lua_EmbedderMark = unsafe extern "C-unwind" fn(L: *mut lua_State, r#ref: c_int);
-pub type lua_EmbedderGc = unsafe extern "C-unwind" fn(L: *mut lua_State, markref: Option<lua_EmbedderMark>);
+pub type lua_EmbedderGc =
+    unsafe extern "C-unwind" fn(L: *mut lua_State, markref: Option<lua_EmbedderMark>) -> c_int;
 
 //
 // Reference system, can be used to pin objects
@@ -441,11 +452,6 @@ pub unsafe fn lua_isnil(L: *mut lua_State, n: c_int) -> c_int {
 #[inline(always)]
 pub unsafe fn lua_isboolean(L: *mut lua_State, n: c_int) -> c_int {
     (lua_type(L, n) == LUA_TBOOLEAN) as c_int
-}
-
-#[inline(always)]
-pub unsafe fn lua_isinteger64(L: *mut lua_State, n: c_int) -> c_int {
-    (lua_type(L, n) == LUA_TINTEGER) as c_int
 }
 
 #[inline(always)]
@@ -595,6 +601,9 @@ pub struct lua_Debug {
 // These are shared between all coroutines.
 //
 
+/// Type for interrupt callbacks invoked at Luau safepoints.
+pub type lua_InterruptFunction = unsafe extern "C-unwind" fn(L: *mut lua_State, gc: c_int);
+
 #[repr(C)]
 #[non_exhaustive]
 pub struct lua_Callbacks {
@@ -602,7 +611,7 @@ pub struct lua_Callbacks {
     pub userdata: *mut c_void,
 
     /// gets called at safepoints (loop back edges, call/ret, gc) if set
-    pub interrupt: Option<unsafe extern "C-unwind" fn(L: *mut lua_State, gc: c_int)>,
+    pub interrupt: Option<lua_InterruptFunction>,
     /// gets called when an unprotected error is raised (if longjmp is used)
     pub panic: Option<unsafe extern "C-unwind" fn(L: *mut lua_State, errcode: c_int)>,
 
